@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   detectFormat,
   docStats,
@@ -10,6 +10,7 @@ import {
   toTtml
 } from '../src/core/format.js'
 import { applyTransforms } from '../src/core/transform.js'
+import { clearState, loadState, saveState } from '../src/core/persist.js'
 
 const noConvert = (t) => t
 
@@ -418,5 +419,40 @@ describe('独立式逐字时间戳', () => {
     const json = serialize(applyTransforms(parse(discrete), { dropMeta: true }, noConvert, true), 'json')
     const back = parse(json)
     expect(back.lines[0].words[0]).toEqual({ time: 1000, end: 1000, text: 'HarmonyOS' })
+  })
+})
+
+describe('本地持久化', () => {
+  it('没有 localStorage 时静默降级', () => {
+    expect(loadState()).toBe(null)
+    expect(() => saveState({ input: 'x' })).not.toThrow()
+    expect(() => clearState()).not.toThrow()
+  })
+
+  it('有 localStorage 时保存与恢复', () => {
+    const map = new Map()
+    vi.stubGlobal('localStorage', {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, String(v)),
+      removeItem: (k) => map.delete(k)
+    })
+    saveState({ input: 'abc', outFormat: 'ilrc', toggles: { dropMeta: false } })
+    const back = loadState()
+    expect(back).toEqual({ input: 'abc', outFormat: 'ilrc', toggles: { dropMeta: false } })
+    expect(back.toggles.dropMeta).toBe(false)
+    clearState()
+    expect(loadState()).toBe(null)
+    vi.unstubAllGlobals()
+  })
+
+  it('存储内容损坏时返回 null', () => {
+    const map = new Map([['lyricbox.state.v1', '{oops']])
+    vi.stubGlobal('localStorage', {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, String(v)),
+      removeItem: (k) => map.delete(k)
+    })
+    expect(loadState()).toBe(null)
+    vi.unstubAllGlobals()
   })
 })

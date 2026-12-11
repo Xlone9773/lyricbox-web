@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { FILE_EXT, FORMATS, FORMAT_LABEL, detectFormat, docStats, parse, resolveDigits, serialize } from './core/format.js'
 import { applyTransforms, splitBlocks } from './core/transform.js'
 import { CONVERT_MODES, convert, isReady, preload } from './core/opencc.js'
+import { loadState, saveState } from './core/persist.js'
 
 const SAMPLE = `[ti:示例歌曲]
 [ar:示例歌手]
@@ -16,12 +17,12 @@ const SAMPLE = `[ti:示例歌曲]
 [00:14.00]Lyric box rocks`
 
 const TOGGLES = [
-  { key: 'removeInlineSpace', label: '去行内空格' },
-  { key: 'dropBlankLines', label: '删空行' },
-  { key: 'dropCredits', label: '去作词作曲等制作信息' },
-  { key: 'dropMeta', label: '去 [ti:]/[ar:] 元信息' },
-  { key: 'dropSectionMarks', label: '去 [Chorus] 等段落标记' },
-  { key: 'dropRoleMarks', label: '去 v1:/v2: 角色标记' }
+  { key: 'removeInlineSpace', label: '去行内空格', fallback: false },
+  { key: 'dropBlankLines', label: '删空行', fallback: false },
+  { key: 'dropCredits', label: '去作词作曲等制作信息', fallback: true },
+  { key: 'dropMeta', label: '去 [ti:]/[ar:] 元信息', fallback: true },
+  { key: 'dropSectionMarks', label: '去 [Chorus] 等段落标记', fallback: true },
+  { key: 'dropRoleMarks', label: '去 v1:/v2: 角色标记', fallback: true }
 ]
 
 const MERGE_MODES = [
@@ -37,24 +38,29 @@ const DIGITS_MODES = [
   { id: 3, label: '3 位小数（0.001 秒）' }
 ]
 
-const input = ref('')
-const outFormat = ref('lrc')
-const convertMode = ref('none')
-const mergeMode = ref('off')
-const digitsMode = ref('auto')
-const offsetValue = ref(0)
-const offsetUnit = ref('s')
-const lineDuration = ref(3)
+const saved = loadState()
+const savedString = (value, fallback) => (typeof value === 'string' ? value : fallback)
+const savedNumber = (value, fallback) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
+const savedOneOf = (value, allowed, fallback) => (allowed.includes(value) ? value : fallback)
+
+const input = ref(savedString(saved?.input, ''))
+const outFormat = ref(savedOneOf(saved?.outFormat, FORMATS.map((f) => f.id), 'lrc'))
+const convertMode = ref(savedOneOf(saved?.convertMode, CONVERT_MODES.map((m) => m.id), 'none'))
+const mergeMode = ref(savedOneOf(saved?.mergeMode, MERGE_MODES.map((m) => m.id), 'off'))
+const digitsMode = ref(savedOneOf(saved?.digitsMode, DIGITS_MODES.map((m) => m.id), 'auto'))
+const offsetValue = ref(savedNumber(saved?.offsetValue, 0))
+const offsetUnit = ref(savedOneOf(saved?.offsetUnit, ['s', 'ms'], 's'))
+const lineDuration = ref(savedNumber(saved?.lineDuration, 3))
 const openccReady = ref(isReady())
 const toast = ref('')
 const toggles = ref({
-  removeInlineSpace: false,
-  dropBlankLines: false,
-  dropCredits: true,
-  dropMeta: true,
-  dropSectionMarks: true,
-  dropRoleMarks: true,
-  autoTimeline: true
+  ...Object.fromEntries(
+    TOGGLES.map((item) => [
+      item.key,
+      typeof saved?.toggles?.[item.key] === 'boolean' ? saved.toggles[item.key] : item.fallback
+    ])
+  ),
+  autoTimeline: typeof saved?.toggles?.autoTimeline === 'boolean' ? saved.toggles.autoTimeline : true
 })
 
 let toastTimer = null
@@ -65,7 +71,55 @@ function showToast(message) {
   toastTimer = setTimeout(() => (toast.value = ''), 1600)
 }
 
-onUnmounted(() => clearTimeout(toastTimer))
+let saveTimer = null
+
+function flushSave() {
+  clearTimeout(saveTimer)
+  saveTimer = null
+  saveState({
+    input: input.value,
+    outFormat: outFormat.value,
+    convertMode: convertMode.value,
+    mergeMode: mergeMode.value,
+    digitsMode: digitsMode.value,
+    offsetValue: offsetValue.value,
+    offsetUnit: offsetUnit.value,
+    lineDuration: lineDuration.value,
+    toggles: { ...toggles.value }
+  })
+}
+
+watch(
+  () => [
+    input.value,
+    outFormat.value,
+    convertMode.value,
+    mergeMode.value,
+    digitsMode.value,
+    offsetValue.value,
+    offsetUnit.value,
+    lineDuration.value,
+    JSON.stringify(toggles.value)
+  ],
+  () => {
+    clearTimeout(saveTimer)
+    saveTimer = setTimeout(flushSave, 400)
+  }
+)
+
+function handleVisibilityChange() {
+  if (document.hidden) flushSave()
+}
+
+window.addEventListener('beforeunload', flushSave)
+document.addEventListener('visibilitychange', handleVisibilityChange)
+
+onUnmounted(() => {
+  clearTimeout(toastTimer)
+  clearTimeout(saveTimer)
+  window.removeEventListener('beforeunload', flushSave)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+})
 
 const detected = computed(() => (input.value.trim() ? detectFormat(input.value) : null))
 const detectLabel = computed(() => (detected.value ? `识别为 ${FORMAT_LABEL[detected.value]}` : '等待输入'))

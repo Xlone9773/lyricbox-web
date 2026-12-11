@@ -66,6 +66,8 @@ Vue 3 + Vite，无后端、无网络请求（简繁转换字典随包分发）�
 
 在线版：<https://xlone9773.github.io/lyricbox-web/>
 
+界面状态存在浏览器本地（localStorage）：输入框内容、输出格式、简繁方向、双语合并方式、时间精度、时间轴偏移与单位、补时间轴的行时长，以及全部清理开关。刷新、切后台回来或重新打开页面都会自动恢复，不会因为一次误操作丢掉已经贴好的歌词和调好的参数。停止输入后 400 毫秒写入，切到后台和关闭页面时立即写入。
+
 本地开发：
 
 ```bash
@@ -83,9 +85,10 @@ src/
   App.vue             界面与状态编排
   style.css           全局样式（浅色/深色自适应）
   core/
-    format.js         五种格式的解析、序列化与自动识别
-    transform.js      清理、简繁、偏移、补时间轴
+    format.js         六种格式的解析、序列化与自动识别
+    transform.js      清理、简繁、偏移、补时间轴、双语合并
     opencc.js         简繁转换封装（opencc-js 动态加载）
+    persist.js        localStorage 状态持久化
 tests/core.test.js    核心逻辑测试
 ```
 
