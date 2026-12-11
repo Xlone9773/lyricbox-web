@@ -1,0 +1,530 @@
+/**
+ * 歌词文本的解析与序列化。
+ *
+ * 统一文档模型：
+ *   {
+ *     meta:  [{ key, value }],                       // LRC 元信息标签，保留出现顺序
+ *     lines: [{ time, end, text, words }]            // time/end 为毫秒，可为 null
+ *   }                                                // words: [{ time, text }] 逐字时间，可为 null
+ *
+ * 支持格式：lrc / elrc / ttml / plain / json
+ */
+
+export const FORMATS = [
+  { id: 'lrc', label: 'LRC', hint: '逐行时间轴 [mm:ss.xx]' },
+  { id: 'elrc', label: 'ELRC', hint: '逐字时间轴 <mm:ss.xx>' },
+  { id: 'ttml', label: 'TTML', hint: 'Apple Music 逐字 XML' },
+  { id: 'plain', label: '纯文本', hint: '仅歌词，无时间轴' },
+  { id: 'json', label: 'JSON', hint: '结构化数据' }
+]
+
+export const FORMAT_LABEL = Object.fromEntries(FORMATS.map((f) => [f.id, f.label]))
+
+export const FILE_EXT = { lrc: 'lrc', elrc: 'lrc', ttml: 'ttml', plain: 'txt', json: 'json' }
+
+/* ------------------------------------------------------------------ */
+/* 基础工具                                                            */
+/* ------------------------------------------------------------------ */
+
+export function splitLines(text) {
+  return String(text ?? '').replace(/\r\n?/g, '\n').split('\n')
+}
+
+/** 解析任意时间写法：12.5 / 12.5s / 0:12.34 / 01:02:03.456 → 毫秒 */
+export function parseTimeToken(token) {
+  if (token == null) return null
+  const s = String(token).trim()
+  if (!s) return null
+  if (/^\d+(?:\.\d+)?s$/i.test(s)) return Math.round(parseFloat(s) * 1000)
+  const parts = s.split(':')
+  if (parts.length > 3 || parts.some((p) => p === '')) return null
+  let h = 0
+  let m = 0
+  let sec = 0
+  if (parts.length === 3) [h, m, sec] = parts.map(Number)
+  else if (parts.length === 2) [m, sec] = parts.map(Number)
+  else sec = Number(parts[0])
+  if (![h, m, sec].every(Number.isFinite)) return null
+  return Math.round(((h * 60 + m) * 60 + sec) * 1000)
+}
+
+const RE_LRC_TIME = /^(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?$/
+
+/** 解析 LRC 方括号内的时间：[00:12.34] 里的 00:12.34 → 毫秒 */
+function parseLrcTime(inner) {
+  const m = RE_LRC_TIME.exec(inner)
+  if (!m) return null
+  const frac = m[3] ? parseInt((m[3] + '000').slice(0, 3), 10) : 0
+  return (parseInt(m[1], 10) * 60 + parseInt(m[2], 10)) * 1000 + frac
+}
+
+function pad(n, len = 2) {
+  return String(n).padStart(len, '0')
+}
+
+/** 毫秒 → [mm:ss.xx]（digits 为小数位，2 或 3） */
+export function formatLrcTime(ms, digits = 2) {
+  const total = Math.max(0, Math.round(ms))
+  let min = Math.floor(total / 60000)
+  let sec = (total % 60000) / 1000
+  let secStr = sec.toFixed(digits)
+  if (parseFloat(secStr) >= 60) {
+    min += 1
+    secStr = (0).toFixed(digits)
+  }
+  return `[${pad(min)}:${secStr.padStart(digits + 3, '0')}]`
+}
+
+/** 毫秒 → 00:00:12.340（TTML 标准写法） */
+export function formatTtmlTime(ms) {
+  const t = Math.max(0, Math.round(ms))
+  return `${pad(Math.floor(t / 3600000))}:${pad(Math.floor(t / 60000) % 60)}:${pad(
+    Math.floor(t / 1000) % 60
+  )}.${pad(t % 1000, 3)}`
+}
+
+/* ------------------------------------------------------------------ */
+/* 解析                                                                */
+/* ------------------------------------------------------------------ */
+
+const RE_BRACKET = /\[([^\]]*)\]/g
+const RE_WORD_TAG = /<(\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?)>/g
+
+function parseLrcLine(raw) {
+  const meta = []
+  const times = []
+  let text = ''
+  let last = 0
+  RE_BRACKET.lastIndex = 0
+  let m
+  while ((m = RE_BRACKET.exec(raw)) !== null) {
+    const inner = m[1].trim()
+    const t = parseLrcTime(inner)
+    if (t !== null) {
+      times.push(t)
+      text += raw.slice(last, m.index)
+      last = m.index + m[0].length
+      continue
+    }
+    if (/^[A-Za-z#][\w#.-]*\s*:/.test(inner)) {
+      const i = inner.indexOf(':')
+      meta.push({ key: inner.slice(0, i).trim(), value: inner.slice(i + 1).trim() })
+      text += raw.slice(last, m.index)
+      last = m.index + m[0].length
+    }
+  }
+  text += raw.slice(last)
+  return { meta, times, text: text.trim() }
+}
+
+/** 拆出 ELRC 的 <mm:ss.xx> 逐字标记 */
+function parseWordTags(body) {
+  if (!body.includes('<')) return { text: body, words: null, end: null }
+  const marks = [...body.matchAll(RE_WORD_TAG)]
+  if (!marks.length) return { text: body, words: null, end: null }
+  const words = []
+  let end = null
+  let plain = ''
+  for (let i = 0; i < marks.length; i++) {
+    const start = parseLrcTime(marks[i][1])
+    const from = marks[i].index + marks[i][0].length
+    const to = i + 1 < marks.length ? marks[i + 1].index : body.length
+    const chunk = body.slice(from, to)
+    if (i === marks.length - 1 && !chunk.trim()) {
+      end = start
+      break
+    }
+    if (!chunk) continue
+    words.push({ time: start, text: chunk })
+    plain += chunk
+  }
+  return { text: plain, words: words.length ? words : null, end }
+}
+
+export function parseLrc(text) {
+  const doc = { meta: [], lines: [] }
+  for (const raw of splitLines(text)) {
+    const line = raw.trim()
+    if (!line) continue
+    const { meta, times, text: body } = parseLrcLine(line)
+    for (const kv of meta) {
+      if (!doc.meta.some((e) => e.key === kv.key && e.value === kv.value)) doc.meta.push(kv)
+    }
+    const { text: plain, words, end } = parseWordTags(body)
+    if (!times.length) {
+      if (plain) doc.lines.push({ time: null, end: null, text: plain, words })
+      continue
+    }
+    for (const t of times) {
+      doc.lines.push({ time: t, end: end ?? null, text: plain, words: words ? words.map((w) => ({ ...w })) : null })
+    }
+  }
+  return doc
+}
+
+export function parsePlain(text) {
+  const doc = { meta: [], lines: [] }
+  for (const raw of splitLines(text)) {
+    const s = raw.trim()
+    if (!s) {
+      doc.lines.push({ time: null, end: null, text: '', words: null })
+      continue
+    }
+    doc.lines.push({ time: null, end: null, text: s, words: null })
+  }
+  while (doc.lines.length && !doc.lines[doc.lines.length - 1].text) doc.lines.pop()
+  return doc
+}
+
+function coerceTime(v) {
+  if (v == null) return null
+  if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v)
+  return parseTimeToken(v)
+}
+
+/** 兼容自有格式与 Apple Music v1（{text, start, end} / {content: []}） */
+export function parseJson(text) {
+  const data = JSON.parse(text)
+  const doc = { meta: [], lines: [] }
+  let list = []
+  if (Array.isArray(data)) {
+    list = data
+  } else if (data && typeof data === 'object') {
+    if (Array.isArray(data.meta)) {
+      for (const e of data.meta) {
+        if (e && e.key != null) doc.meta.push({ key: String(e.key), value: String(e.value ?? '') })
+      }
+    }
+    list = Array.isArray(data.lines) ? data.lines : Array.isArray(data.content) ? data.content : []
+  }
+  for (const item of list) {
+    if (item == null) continue
+    if (typeof item === 'string') {
+      doc.lines.push({ time: null, end: null, text: item, words: null })
+      continue
+    }
+    const text2 = String(item.text ?? item.words ?? item.body ?? '')
+    const time = coerceTime(item.time ?? item.start ?? item.begin)
+    const end = coerceTime(item.end ?? item.stop)
+    let words = null
+    if (Array.isArray(item.words)) {
+      words = item.words
+        .map((w) => ({ time: coerceTime(w?.time ?? w?.start), text: String(w?.text ?? '') }))
+        .filter((w) => w.text !== '')
+      if (!words.length) words = null
+    }
+    doc.lines.push({ time, end, text: text2, words })
+  }
+  return doc
+}
+
+const RE_XML_ENT = /&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g
+
+export function decodeXml(s) {
+  return String(s).replace(RE_XML_ENT, (all, e) => {
+    switch (e) {
+      case 'amp': return '&'
+      case 'lt': return '<'
+      case 'gt': return '>'
+      case 'quot': return '"'
+      case 'apos': return "'"
+      default: {
+        const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)
+        return Number.isFinite(code) ? String.fromCodePoint(code) : all
+      }
+    }
+  })
+}
+
+export function encodeXml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]))
+}
+
+function stripTags(s) {
+  return String(s).replace(/<[^>]*>/g, '')
+}
+
+function attrMap(s) {
+  const out = {}
+  const re = /([\w:.-]+)\s*=\s*("([^"]*)"|'([^']*)')/g
+  let m
+  while ((m = re.exec(s)) !== null) out[m[1].toLowerCase()] = decodeXml(m[3] ?? m[4] ?? '')
+  return out
+}
+
+export function parseTtml(text) {
+  const doc = { meta: [], lines: [] }
+  const src = String(text ?? '')
+  const title = /<ttm:title[^>]*>([\s\S]*?)<\/ttm:title>/.exec(src)
+  if (title) doc.meta.push({ key: 'ti', value: decodeXml(stripTags(title[1])).trim() })
+  const lang = /\bxml:lang\s*=\s*["']([^"']+)["']/.exec(src)
+  if (lang) doc.meta.push({ key: 'lang', value: lang[1] })
+
+  const pRe = /<p\b([^>]*?)(?:\/>|>([\s\S]*?)<\/p>)/g
+  let m
+  while ((m = pRe.exec(src)) !== null) {
+    const attrs = attrMap(m[1] || '')
+    const inner = m[2] ?? ''
+    const begin = parseTimeToken(attrs.begin)
+    const end = parseTimeToken(attrs.end)
+    const segs = parseTtmlParagraph(inner)
+    const useful = segs.filter((s) => s.text.trim() !== '')
+    if (!useful.length) continue
+    useful.forEach((seg, i) => {
+      const words = seg.words.every((w) => w.time == null) ? null : seg.words
+      doc.lines.push({
+        time: i === 0 ? begin : null,
+        end: i === useful.length - 1 ? end : null,
+        text: seg.text,
+        words
+      })
+    })
+  }
+  return doc
+}
+
+function parseTtmlParagraph(inner) {
+  const segs = []
+  let cur = { text: '', words: [] }
+  const tokens = inner.split(/(<span\b[^>]*>[\s\S]*?<\/span>|<br\s*\/?>)/g)
+  for (const token of tokens) {
+    if (!token) continue
+    if (/^<br\b/i.test(token)) {
+      segs.push(cur)
+      cur = { text: '', words: [] }
+      continue
+    }
+    const span = /^<span\b([^>]*)>([\s\S]*?)<\/span>$/.exec(token)
+    if (span) {
+      const t = parseTimeToken(attrMap(span[1]).begin)
+      const txt = decodeXml(stripTags(span[2]))
+      if (!txt) continue
+      cur.text += txt
+      cur.words.push({ time: t, text: txt })
+      continue
+    }
+    const txt = decodeXml(stripTags(token.replace(/^<[^>]*>/, '')))
+    if (!txt) continue
+    cur.text += txt
+    cur.words.push({ time: null, text: txt })
+  }
+  segs.push(cur)
+  return segs
+}
+
+/* ------------------------------------------------------------------ */
+/* 格式检测                                                            */
+/* ------------------------------------------------------------------ */
+
+export function detectFormat(text) {
+  const raw = String(text ?? '')
+  const s = raw.trim()
+  if (!s) return 'plain'
+  if (/^<\?xml/i.test(s) || /<tt[\s>]/i.test(s.slice(0, 3000))) return 'ttml'
+  if (s[0] === '{' || s[0] === '[') {
+    try {
+      JSON.parse(s)
+      return 'json'
+    } catch {
+      /* 不是 JSON，继续判断 */
+    }
+  }
+  if (/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/.test(s)) {
+    return /<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/.test(s) ? 'elrc' : 'lrc'
+  }
+  return 'plain'
+}
+
+/** 解析入口；format 省略或为 auto 时自动检测 */
+export function parse(text, format = 'auto') {
+  const fmt = !format || format === 'auto' ? detectFormat(text) : format
+  switch (fmt) {
+    case 'ttml':
+      return parseTtml(text)
+    case 'json':
+      try {
+        return parseJson(text)
+      } catch {
+        return parsePlain(text)
+      }
+    case 'plain':
+      return parsePlain(text)
+    default:
+      return parseLrc(text)
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 序列化                                                              */
+/* ------------------------------------------------------------------ */
+
+function isBlank(line) {
+  return line.time == null && !line.text
+}
+
+function metaText(doc, key) {
+  const hit = doc.meta.find((e) => e.key.toLowerCase() === key)
+  return hit ? hit.value : ''
+}
+
+export function toLrc(doc, { digits = 2 } = {}) {
+  const out = []
+  for (const { key, value } of doc.meta) out.push(`[${key}:${value}]`)
+  for (const line of doc.lines) {
+    if (isBlank(line)) continue
+    if (line.time == null) out.push(line.text)
+    else out.push(`${formatLrcTime(line.time, digits)}${line.text}`)
+  }
+  return out.join('\n')
+}
+
+export function toElrc(doc, { digits = 2 } = {}) {
+  const out = []
+  for (const { key, value } of doc.meta) out.push(`[${key}:${value}]`)
+  for (let i = 0; i < doc.lines.length; i++) {
+    const line = doc.lines[i]
+    if (isBlank(line)) continue
+    if (line.time == null || !line.words || !line.words.length) {
+      if (line.time == null) out.push(line.text)
+      else out.push(`${formatLrcTime(line.time, digits)}${line.text}`)
+      continue
+    }
+    let s = formatLrcTime(line.time, digits)
+    for (let w = 0; w < line.words.length; w++) {
+      const word = line.words[w]
+      const t = word.time ?? (w === 0 ? line.time : null)
+      if (t != null) s += `<${formatLrcTime(t, digits).slice(1, -1)}>`
+      s += word.text
+    }
+    const lastTime = line.end ?? nextStart(doc.lines, i, line.words)
+    const endTag = lastTime != null ? lastTime : (line.words[line.words.length - 1].time ?? line.time) + 500
+    s += `<${formatLrcTime(endTag, digits).slice(1, -1)}>`
+    out.push(s)
+  }
+  return out.join('\n')
+}
+
+function nextStart(lines, index, words) {
+  const lastWord = words[words.length - 1]
+  const base = lastWord.time ?? null
+  for (let i = index + 1; i < lines.length; i++) {
+    if (lines[i].time != null) {
+      if (base == null || lines[i].time > base) return lines[i].time
+      break
+    }
+  }
+  return base
+}
+
+export function toPlain(doc) {
+  const out = []
+  for (const line of doc.lines) {
+    if (line.time == null && !line.text) {
+      out.push('')
+      continue
+    }
+    if (line.text) out.push(line.text)
+  }
+  while (out.length && out[out.length - 1] === '') out.pop()
+  return out.join('\n')
+}
+
+export function toJson(doc) {
+  const payload = {
+    format: 'lyricbox',
+    version: 1,
+    meta: doc.meta.map((e) => ({ key: e.key, value: e.value })),
+    lines: doc.lines.map((line) => {
+      const o = { time: line.time, end: line.end, text: line.text }
+      if (line.words && line.words.length) o.words = line.words.map((w) => ({ time: w.time, text: w.text }))
+      return o
+    })
+  }
+  return JSON.stringify(payload, null, 2)
+}
+
+export function toTtml(doc, { lang = 'zh-Hans', title = '' } = {}) {
+  const xmlLang = metaText(doc, 'lang') || lang
+  const name = title || metaText(doc, 'ti')
+  const head = [
+    '  <head>',
+    '    <metadata>',
+    ...(name ? [`      <ttm:title>${encodeXml(name)}</ttm:title>`] : []),
+    '    </metadata>',
+    '  </head>'
+  ]
+  const body = ['  <body>', '    <div>']
+  let index = 0
+  for (const line of doc.lines) {
+    if (isBlank(line)) continue
+    const key = `L${++index}`
+    const begin = formatTtmlTime(line.time ?? 0)
+    const endMs =
+      line.end ??
+      (line.time != null ? line.time + estimateDuration(line) : 0)
+    const end = formatTtmlTime(Math.max(endMs, parseTimeToken(begin) ?? 0) + 1)
+    const attrs = `begin="${begin}" end="${end}" ttm:agent="v1" itunes:key="${key}"`
+    if (line.words && line.words.length) {
+      const spans = line.words
+        .map((w, i) => {
+          const wb = formatTtmlTime(w.time ?? line.time ?? 0)
+          const next = line.words[i + 1]?.time
+          const we = formatTtmlTime(next ?? Math.max(parseTimeToken(wb) ?? 0, endMs))
+          return `<span begin="${wb}" end="${we}">${encodeXml(w.text)}</span>`
+        })
+        .join('')
+      body.push(`      <p ${attrs}>${spans}</p>`)
+    } else {
+      body.push(`      <p ${attrs}>${encodeXml(line.text)}</p>`)
+    }
+  }
+  body.push('    </div>', '  </body>')
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" xml:lang="${xmlLang}">`,
+    ...head,
+    ...body,
+    '</tt>'
+  ].join('\n')
+}
+
+function estimateDuration(line) {
+  if (line.words && line.words.length > 1) {
+    const first = line.words[0].time ?? line.time ?? 0
+    const last = line.words[line.words.length - 1].time ?? first
+    const step = (last - first) / (line.words.length - 1)
+    return Math.max(800, Math.round(last - first + Math.max(step, 400)))
+  }
+  return 3000
+}
+
+export function serialize(doc, format, opts = {}) {
+  switch (format) {
+    case 'elrc':
+      return toElrc(doc, opts)
+    case 'ttml':
+      return toTtml(doc, opts)
+    case 'plain':
+      return toPlain(doc)
+    case 'json':
+      return toJson(doc)
+    default:
+      return toLrc(doc, opts)
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 统计                                                                */
+/* ------------------------------------------------------------------ */
+
+export function docStats(doc) {
+  let timed = 0
+  let words = 0
+  let chars = 0
+  for (const line of doc.lines) {
+    if (line.time != null) timed += 1
+    if (line.words && line.words.length) words += line.words.length
+    chars += (line.text || '').length
+  }
+  return { lines: doc.lines.filter((l) => l.text || l.time != null).length, timed, wordCount: words, chars }
+}

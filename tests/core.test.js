@@ -1,0 +1,190 @@
+import { describe, expect, it } from 'vitest'
+import {
+  detectFormat,
+  docStats,
+  formatLrcTime,
+  formatTtmlTime,
+  parse,
+  parseTimeToken,
+  serialize,
+  toTtml
+} from '../src/core/format.js'
+import { applyTransforms } from '../src/core/transform.js'
+
+const noConvert = (t) => t
+
+function run(text, options = {}, needTimeline = true, format = 'lrc') {
+  const doc = parse(text, 'auto')
+  const result = applyTransforms(doc, options, noConvert, needTimeline)
+  return serialize(result, format, { digits: 2 })
+}
+
+describe('时间工具', () => {
+  it('解析各种时间写法', () => {
+    expect(parseTimeToken('00:01.50')).toBe(1500)
+    expect(parseTimeToken('1:02:03.004')).toBe(3723004)
+    expect(parseTimeToken('12.5s')).toBe(12500)
+    expect(parseTimeToken('3.25')).toBe(3250)
+    expect(parseTimeToken('abc')).toBe(null)
+  })
+
+  it('格式化 LRC 与 TTML 时间', () => {
+    expect(formatLrcTime(1000, 2)).toBe('[00:01.00]')
+    expect(formatLrcTime(60000, 2)).toBe('[01:00.00]')
+    expect(formatLrcTime(61499.9, 2)).toBe('[01:01.50]')
+    expect(formatTtmlTime(1000)).toBe('00:00:01.000')
+    expect(formatTtmlTime(3661234)).toBe('01:01:01.234')
+  })
+})
+
+describe('格式识别', () => {
+  it('识别五种输入', () => {
+    expect(detectFormat('[00:01.00]歌词')).toBe('lrc')
+    expect(detectFormat('[00:01.00]<00:01.00>你<00:01.50>好')).toBe('elrc')
+    expect(detectFormat('<?xml version="1.0"?><tt><body><div><p begin="1s">a</p></div></body></tt>')).toBe('ttml')
+    expect(detectFormat('{"lines":[{"time":0,"text":"a"}]}')).toBe('json')
+    expect(detectFormat('就是一行歌词\n[这是标记]')).toBe('plain')
+  })
+})
+
+describe('LRC 解析与序列化', () => {
+  const src = '[ti:Test]\n[00:01.00]你 好\n[00:03.50]世界'
+
+  it('解析元信息与时间轴', () => {
+    const doc = parse(src)
+    expect(doc.meta).toEqual([{ key: 'ti', value: 'Test' }])
+    expect(doc.lines.map((l) => l.time)).toEqual([1000, 3500])
+    expect(docStats(doc).timed).toBe(2)
+  })
+
+  it('原样往返', () => {
+    expect(run(src, { dropMeta: false })).toBe(src)
+  })
+
+  it('去空格并删除元信息', () => {
+    expect(run(src, { removeInlineSpace: true, dropMeta: true })).toBe('[00:01.00]你好\n[00:03.50]世界')
+  })
+
+  it('时间轴偏移', () => {
+    expect(run(src, { dropMeta: true, offsetMs: 1000 })).toBe('[00:02.00]你 好\n[00:04.50]世界')
+    expect(run(src, { dropMeta: true, offsetMs: -2000 })).toBe('[00:00.00]你 好\n[00:01.50]世界')
+  })
+
+  it('一行多个时间戳会展开', () => {
+    const doc = parse('[00:01.00][00:05.00]重复')
+    expect(doc.lines.map((l) => l.time)).toEqual([1000, 5000])
+  })
+})
+
+describe('ELRC 逐字', () => {
+  const src = '[00:01.00]<00:01.00>你<00:01.50>好<00:02.00>'
+
+  it('解析逐字时间', () => {
+    const doc = parse(src)
+    expect(doc.lines[0].time).toBe(1000)
+    expect(doc.lines[0].text).toBe('你好')
+    expect(doc.lines[0].words).toEqual([
+      { time: 1000, text: '你' },
+      { time: 1500, text: '好' }
+    ])
+    expect(doc.lines[0].end).toBe(2000)
+  })
+
+  it('输出 ELRC', () => {
+    expect(run(src, { dropMeta: true }, true, 'elrc')).toBe(src)
+  })
+
+  it('降级到普通 LRC 仍然可用', () => {
+    expect(run(src, { dropMeta: true }, true, 'lrc')).toBe('[00:01.00]你好')
+  })
+})
+
+describe('TTML', () => {
+  const ttml = `<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xml:lang="zh-Hans">
+  <head><metadata><ttm:title>标题</ttm:title></metadata></head>
+  <body><div>
+    <p begin="00:00:01.000" end="00:00:03.000"><span begin="00:00:01.000" end="00:00:01.500">你</span><span begin="00:00:01.500" end="00:00:03.000">好</span></p>
+    <p begin="00:00:03.000" end="00:00:05.000">世界<br/>第二行</p>
+  </div></body>
+</tt>`
+
+  it('解析段落、换行与逐字', () => {
+    const doc = parse(ttml)
+    expect(doc.lines.length).toBe(3)
+    expect(doc.lines[0].time).toBe(1000)
+    expect(doc.lines[0].words.map((w) => w.text).join('')).toBe('你好')
+    expect(doc.lines[1].text).toBe('世界')
+    expect(doc.lines[2].text).toBe('第二行')
+    expect(doc.meta.find((e) => e.key === 'ti').value).toBe('标题')
+  })
+
+  it('生成可再次解析的 TTML', () => {
+    const doc = parse('[ti:歌名]\n[00:01.00]你好\n[00:04.00]世界')
+    const xml = toTtml(doc, { title: '歌名' })
+    expect(xml).toContain('<tt xmlns="http://www.w3.org/ns/ttml"')
+    expect(xml).toContain('begin="00:00:01.000"')
+    const back = parse(xml)
+    expect(back.lines.map((l) => l.text)).toEqual(['你好', '世界'])
+    expect(back.lines[0].time).toBe(1000)
+  })
+
+  it('LRC → TTML → LRC 保持一致', () => {
+    const src = '[00:01.00]你好\n[00:04.00]世界'
+    const xml = run(src, {}, true, 'ttml')
+    expect(run(xml, {}, true, 'lrc')).toBe(src)
+  })
+})
+
+describe('JSON', () => {
+  it('往返保留逐字信息', () => {
+    const src = '[00:01.00]<00:01.00>你<00:01.50>好<00:02.00>'
+    const json = run(src, {}, true, 'json')
+    const doc = parse(json)
+    expect(doc.lines[0].words).toEqual([
+      { time: 1000, text: '你' },
+      { time: 1500, text: '好' }
+    ])
+  })
+
+  it('兼容 Apple Music 风格数组', () => {
+    const doc = parse('[{"text":"你好","start":1000,"end":2000},{"text":"世界","start":2000,"end":3000}]')
+    expect(doc.lines.map((l) => l.time)).toEqual([1000, 2000])
+    expect(serialize(doc, 'lrc')).toBe('[00:01.00]你好\n[00:02.00]世界')
+  })
+})
+
+describe('清理规则', () => {
+  const src = '[00:00.00]作词：张三\n[00:01.00][Chorus]\n[00:02.00]真 正 的 歌 词\n\n[00:05.00]感谢聆听'
+
+  it('去掉制作信息行与段落标记', () => {
+    const out = run(src, { dropMeta: true, dropCredits: true, dropSectionMarks: true })
+    expect(out).toBe('[00:02.00]真 正 的 歌 词\n[00:05.00]感谢聆听')
+  })
+
+  it('删空行与去空格', () => {
+    const out = run(src, { dropMeta: true, dropBlankLines: true, removeInlineSpace: true, dropCredits: false, dropSectionMarks: false })
+    expect(out).toBe('[00:00.00]作词：张三\n[00:01.00][Chorus]\n[00:02.00]真正的歌词\n[00:05.00]感谢聆听')
+  })
+
+  it('纯文本行首的制作者信息也会被识别', () => {
+    const out = run('作词：张三\n作曲 : 李四\nLyrics by: Sam\n第一句歌词', {
+      dropMeta: true,
+      dropCredits: true,
+      dropSectionMarks: true
+    }, false, 'plain')
+    expect(out).toBe('第一句歌词')
+  })
+})
+
+describe('无时间轴补时间轴', () => {
+  it('按每行固定时长生成', () => {
+    const out = run('第一行\n第二行\n第三行', { autoTimeline: true, lineDuration: 3000 })
+    expect(out).toBe('[00:00.00]第一行\n[00:03.00]第二行\n[00:06.00]第三行')
+  })
+
+  it('纯文本输出不补时间轴', () => {
+    const out = run('第一行\n第二行', { autoTimeline: true }, false, 'plain')
+    expect(out).toBe('第一行\n第二行')
+  })
+})
