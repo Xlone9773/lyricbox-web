@@ -156,7 +156,9 @@ export function applyTransforms(doc, options = {}, convert = (t) => t, needTimel
 }
 
 function shiftWords(words, shift) {
-  return words ? words.map((w) => ({ ...w, time: shift(w.time) })) : null
+  return words
+    ? words.map((w) => ({ ...w, time: shift(w.time), end: w.end == null ? w.end : shift(w.end) }))
+    : null
 }
 
 /** 按空行把歌词切分成多个段落块（忽略首尾空行） */

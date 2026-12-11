@@ -348,3 +348,75 @@ describe('输出时间精度', () => {
     expect(out(3)).toBe('[00:00.999]a\n[00:59.999]b')
   })
 })
+
+describe('独立式逐字时间戳', () => {
+  const discrete = '[00:00.000][00:01.000]HarmonyOS[00:01.000][00:02.000]connect[00:02.000][00:03.000]us[00:03.000]'
+  const progressive =
+    '[00:04.884] <00:04.884>Traffic <00:05.811>dies <00:07.075>while <00:07.398>we <00:07.803>are <00:08.269>racing <00:08.979>home<00:10.267>'
+
+  it('识别为独立式格式', () => {
+    expect(detectFormat(discrete)).toBe('ilrc')
+    expect(detectFormat('[00:01.00][00:05.00]重复行')).toBe('lrc')
+  })
+
+  it('解析出行时间、每个字的开始与结束', () => {
+    const doc = parse(discrete)
+    expect(doc.lines[0].time).toBe(0)
+    expect(doc.lines[0].end).toBe(3000)
+    expect(doc.lines[0].text).toBe('HarmonyOSconnectus')
+    expect(doc.lines[0].words).toEqual([
+      { time: 1000, end: 1000, text: 'HarmonyOS' },
+      { time: 2000, end: 2000, text: 'connect' },
+      { time: 3000, end: 3000, text: 'us' }
+    ])
+  })
+
+  it('独立式转递进式', () => {
+    const doc = parse(discrete)
+    expect(serialize(applyTransforms(doc, { dropMeta: true }, noConvert, true), 'elrc', { digits: 3 })).toBe(
+      '[00:00.000]<00:01.000>HarmonyOS<00:02.000>connect<00:03.000>us<00:03.000>'
+    )
+  })
+
+  it('独立式往返一致', () => {
+    expect(serialize(applyTransforms(parse(discrete), { dropMeta: true }, noConvert, true), 'ilrc', { digits: 3 })).toBe(
+      discrete
+    )
+  })
+
+  it('递进式转独立式', () => {
+    const out = serialize(applyTransforms(parse(progressive), { dropMeta: true }, noConvert, true), 'ilrc', { digits: 3 })
+    expect(out).toBe(
+      '[00:04.884][00:04.884]Traffic [00:05.811][00:05.811]dies [00:07.075][00:07.075]while ' +
+        '[00:07.398][00:07.398]we [00:07.803][00:07.803]are [00:08.269][00:08.269]racing ' +
+        '[00:08.979][00:08.979]home[00:10.267]'
+    )
+  })
+
+  it('递进式与独立式往返保持一致', () => {
+    const doc = parse(progressive)
+    const back = serialize(applyTransforms(doc, { dropMeta: true }, noConvert, true), 'ilrc', { digits: 3 })
+    const again = serialize(applyTransforms(parse(back), { dropMeta: true }, noConvert, true), 'elrc', { digits: 3 })
+    expect(again).toBe('[00:04.884]<00:04.884>Traffic <00:05.811>dies <00:07.075>while <00:07.398>we <00:07.803>are <00:08.269>racing <00:08.979>home<00:10.267>')
+  })
+
+  it('偏移同时作用于字的结束时间', () => {
+    const doc = parse('[00:00.000][00:01.000]Hi[00:02.000]')
+    const out = serialize(applyTransforms(doc, { dropMeta: true, offsetMs: 1000 }, noConvert, true), 'ilrc', { digits: 3 })
+    expect(out).toBe('[00:01.000][00:02.000]Hi[00:03.000]')
+  })
+
+  it('双语合并后的译文行也可以写成独立式', () => {
+    const src = `${progressive}\n\n[00:04.884]飞速驶回家的路上遇上了交通堵塞`
+    const out = run(src, { mergeBilingual: 'first' }, true, 'ilrc')
+    const lines = out.split('\n')
+    expect(lines[1]).toBe('[00:04.884]飞速驶回家的路上遇上了交通堵塞')
+    expect(lines[0].startsWith('[00:04.884][00:04.884]Traffic ')).toBe(true)
+  })
+
+  it('独立式存入 JSON 后仍保留字的结束时间', () => {
+    const json = serialize(applyTransforms(parse(discrete), { dropMeta: true }, noConvert, true), 'json')
+    const back = parse(json)
+    expect(back.lines[0].words[0]).toEqual({ time: 1000, end: 1000, text: 'HarmonyOS' })
+  })
+})

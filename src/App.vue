@@ -69,7 +69,7 @@ onUnmounted(() => clearTimeout(toastTimer))
 
 const detected = computed(() => (input.value.trim() ? detectFormat(input.value) : null))
 const detectLabel = computed(() => (detected.value ? `识别为 ${FORMAT_LABEL[detected.value]}` : '等待输入'))
-const needTimeline = computed(() => outFormat.value === 'lrc' || outFormat.value === 'elrc' || outFormat.value === 'ttml')
+const needTimeline = computed(() => ['lrc', 'elrc', 'ilrc', 'ttml'].includes(outFormat.value))
 const offsetMs = computed(() =>
   offsetUnit.value === 's' ? Math.round(offsetValue.value * 1000) : Math.round(offsetValue.value)
 )

@@ -12,7 +12,8 @@
 
 export const FORMATS = [
   { id: 'lrc', label: 'LRC', hint: '逐行时间轴 [mm:ss.xx]' },
-  { id: 'elrc', label: 'ELRC', hint: '逐字时间轴 <mm:ss.xx>' },
+  { id: 'elrc', label: 'ELRC', hint: '逐字时间轴，递进式 <mm:ss.xx>字' },
+  { id: 'ilrc', label: '独立LRC', hint: '逐字时间轴，独立式 [字开始]字[字结束]' },
   { id: 'ttml', label: 'TTML', hint: 'Apple Music 逐字 XML' },
   { id: 'plain', label: '纯文本', hint: '仅歌词，无时间轴' },
   { id: 'json', label: 'JSON', hint: '结构化数据' }
@@ -20,7 +21,7 @@ export const FORMATS = [
 
 export const FORMAT_LABEL = Object.fromEntries(FORMATS.map((f) => [f.id, f.label]))
 
-export const FILE_EXT = { lrc: 'lrc', elrc: 'lrc', ttml: 'ttml', plain: 'txt', json: 'json' }
+export const FILE_EXT = { lrc: 'lrc', elrc: 'lrc', ilrc: 'lrc', ttml: 'ttml', plain: 'txt', json: 'json' }
 
 /* ------------------------------------------------------------------ */
 /* 基础工具                                                            */
@@ -98,7 +99,47 @@ export function formatTtmlTime(ms) {
 /* ------------------------------------------------------------------ */
 
 const RE_BRACKET = /\[([^\]]*)\]/g
+const RE_BRACKET_SCAN = /\[([^\]]*)\]/g
 const RE_WORD_TAG = /<(\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?)>/g
+
+/**
+ * 独立式逐字行：[行时间][字1开始]字1[字1结束][字2开始]字2[字2结束]…
+ * 行首第一个方括号固定是行起始时间，之后每三个 token 一组。不符合该结构的返回 null。
+ */
+export function tryParseDiscreteLine(raw) {
+  const s = String(raw ?? '').trim()
+  if (s[0] !== '[') return null
+  const parts = []
+  let last = 0
+  RE_BRACKET_SCAN.lastIndex = 0
+  let m
+  while ((m = RE_BRACKET_SCAN.exec(s)) !== null) {
+    const parsed = parseLrcTimeFull(m[1].trim())
+    if (!parsed) return null
+    if (m.index > last) {
+      const text = s.slice(last, m.index)
+      if (!text.trim()) return null
+      parts.push({ type: 'text', text })
+    }
+    parts.push({ type: 'time', ms: parsed.ms, digits: parsed.digits })
+    last = m.index + m[0].length
+  }
+  if (last !== s.length || parts[0]?.type !== 'time') return null
+  const rest = parts.slice(1)
+  if (rest.length < 3 || rest.length % 3 !== 0) return null
+  for (let i = 0; i < rest.length; i += 3) {
+    if (rest[i].type !== 'time' || rest[i + 1].type !== 'text' || rest[i + 2].type !== 'time') return null
+  }
+  const words = []
+  let end = null
+  let digits = parts[0].digits
+  for (let i = 0; i < rest.length; i += 3) {
+    words.push({ time: rest[i].ms, end: rest[i + 2].ms, text: rest[i + 1].text })
+    end = rest[i + 2].ms
+    digits = Math.max(digits, rest[i].digits, rest[i + 2].digits)
+  }
+  return { time: parts[0].ms, end, text: words.map((w) => w.text).join(''), words, digits }
+}
 
 function parseLrcLine(raw) {
   const meta = []
@@ -176,6 +217,12 @@ export function parseLrc(text) {
       pushBlank()
       continue
     }
+    const discrete = tryParseDiscreteLine(line)
+    if (discrete) {
+      digits = Math.max(digits, discrete.digits)
+      doc.lines.push({ time: discrete.time, end: discrete.end, text: discrete.text, words: discrete.words })
+      continue
+    }
     const { meta, times, text: body, digits: lineDigits } = parseLrcLine(line)
     digits = Math.max(digits, lineDigits)
     for (const kv of meta) {
@@ -245,7 +292,12 @@ export function parseJson(text) {
     let words = null
     if (Array.isArray(item.words)) {
       words = item.words
-        .map((w) => ({ time: coerceTime(w?.time ?? w?.start), text: String(w?.text ?? '') }))
+        .map((w) => {
+          const word = { time: coerceTime(w?.time ?? w?.start), text: String(w?.text ?? '') }
+          const end = coerceTime(w?.end ?? w?.stop)
+          if (end != null) word.end = end
+          return word
+        })
         .filter((w) => w.text !== '')
       if (!words.length) words = null
     }
@@ -365,6 +417,11 @@ export function detectFormat(text) {
       /* 不是 JSON，继续判断 */
     }
   }
+  for (const line of splitLines(s)) {
+    const one = line.trim()
+    if (!one || one[0] !== '[') continue
+    if (tryParseDiscreteLine(one)) return 'ilrc'
+  }
   if (/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/.test(s)) {
     return /<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/.test(s) ? 'elrc' : 'lrc'
   }
@@ -452,6 +509,31 @@ function nextStart(lines, index, words) {
   return base
 }
 
+/** 独立式逐字：[行时间][字1开始]字1[字1结束][字2开始]字2[字2结束]… */
+export function toIlrc(doc, { digits = 2 } = {}) {
+  const out = []
+  for (const { key, value } of doc.meta) out.push(`[${key}:${value}]`)
+  for (let i = 0; i < doc.lines.length; i++) {
+    const line = doc.lines[i]
+    if (isBlank(line)) continue
+    if (line.time == null || !line.words || !line.words.length) {
+      if (line.time == null) out.push(line.text)
+      else out.push(`${formatLrcTime(line.time, digits)}${line.text}`)
+      continue
+    }
+    let s = formatLrcTime(line.time, digits)
+    const fallbackStop = line.end ?? nextStart(doc.lines, i, line.words) ?? (line.time ?? 0) + 1000
+    for (let w = 0; w < line.words.length; w++) {
+      const word = line.words[w]
+      const start = word.time ?? line.time
+      const stop = word.end ?? line.words[w + 1]?.time ?? fallbackStop
+      s += `${formatLrcTime(start, digits)}${word.text}${formatLrcTime(stop, digits)}`
+    }
+    out.push(s)
+  }
+  return out.join('\n')
+}
+
 export function toPlain(doc) {
   const out = []
   for (const line of doc.lines) {
@@ -472,7 +554,13 @@ export function toJson(doc) {
     meta: doc.meta.map((e) => ({ key: e.key, value: e.value })),
     lines: doc.lines.map((line) => {
       const o = { time: line.time, end: line.end, text: line.text }
-      if (line.words && line.words.length) o.words = line.words.map((w) => ({ time: w.time, text: w.text }))
+      if (line.words && line.words.length) {
+        o.words = line.words.map((w) => {
+          const word = { time: w.time, text: w.text }
+          if (w.end != null) word.end = w.end
+          return word
+        })
+      }
       return o
     })
   }
@@ -505,8 +593,8 @@ export function toTtml(doc, { lang = 'zh-Hans', title = '' } = {}) {
       const spans = line.words
         .map((w, i) => {
           const wb = formatTtmlTime(w.time ?? line.time ?? 0)
-          const next = line.words[i + 1]?.time
-          const we = formatTtmlTime(next ?? Math.max(parseTimeToken(wb) ?? 0, endMs))
+          const next = w.end ?? line.words[i + 1]?.time ?? endMs
+          const we = formatTtmlTime(Math.max(next, (parseTimeToken(wb) ?? 0) + 1))
           return `<span begin="${wb}" end="${we}">${encodeXml(w.text)}</span>`
         })
         .join('')
@@ -561,6 +649,8 @@ export function serialize(doc, format, opts = {}) {
   switch (format) {
     case 'elrc':
       return toElrc(doc, options)
+    case 'ilrc':
+      return toIlrc(doc, options)
     case 'ttml':
       return toTtml(doc, options)
     case 'plain':
