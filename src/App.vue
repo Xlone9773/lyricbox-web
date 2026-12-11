@@ -20,7 +20,8 @@ const TOGGLES = [
   { key: 'dropBlankLines', label: '删空行' },
   { key: 'dropCredits', label: '去作词作曲等制作信息' },
   { key: 'dropMeta', label: '去 [ti:]/[ar:] 元信息' },
-  { key: 'dropSectionMarks', label: '去 [Chorus] 等段落标记' }
+  { key: 'dropSectionMarks', label: '去 [Chorus] 等段落标记' },
+  { key: 'dropRoleMarks', label: '去 v1:/v2: 角色标记' }
 ]
 
 const MERGE_MODES = [
@@ -44,6 +45,7 @@ const toggles = ref({
   dropCredits: true,
   dropMeta: true,
   dropSectionMarks: true,
+  dropRoleMarks: true,
   autoTimeline: true
 })
 
@@ -77,6 +79,7 @@ const resultDoc = computed(() => {
       dropCredits: toggles.value.dropCredits,
       dropMeta: toggles.value.dropMeta,
       dropSectionMarks: toggles.value.dropSectionMarks,
+      dropRoleMarks: toggles.value.dropRoleMarks,
       mergeBilingual: mergeMode.value,
       convert: convertMode.value,
       offsetMs: offsetMs.value,

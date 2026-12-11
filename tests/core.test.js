@@ -277,3 +277,42 @@ describe('双语合并', () => {
     ])
   })
 })
+
+describe('ELRC 角色标记', () => {
+  it('去掉行首的 v1: / v2000: 前缀', () => {
+    const src = '[00:12.34]v1:Hello world\n[00:15.00]v2000:背景和声'
+    expect(run(src, { dropMeta: true, dropRoleMarks: true })).toBe('[00:12.34]Hello world\n[00:15.00]背景和声')
+  })
+
+  it('逐字形式里标记随所属片段一起消失', () => {
+    const src = '[00:12.340]<00:12.340>v1:Hello<00:12.600> world<00:13.000>'
+    expect(run(src, { dropRoleMarks: true }, true, 'elrc')).toBe(
+      '[00:12.340]<00:12.340>Hello<00:12.600> world<00:13.000>'
+    )
+  })
+
+  it('标记独占一个片段时该片段整体移除', () => {
+    const src = '[00:12.340]<00:12.340>v1:<00:12.400>Hi<00:13.000>'
+    expect(run(src, { dropRoleMarks: true }, true, 'elrc')).toBe('[00:12.340]<00:12.400>Hi<00:13.000>')
+  })
+
+  it('标记在时间戳之前也能识别', () => {
+    const src = '[00:09.731]v2:<00:09.731>The<00:10.000>'
+    expect(run(src, { dropRoleMarks: true }, true, 'elrc')).toBe('[00:09.731]<00:09.731>The<00:10.000>')
+  })
+
+  it('关闭时原样保留', () => {
+    const src = '[00:12.34]v1:Hello'
+    expect(run(src, { dropMeta: true, dropRoleMarks: false })).toBe(src)
+  })
+
+  it('不误伤包含 v 与数字的普通文本', () => {
+    const src = '[00:12.34]TV2: 现场版\n[00:15.00]vivo: 广告'
+    expect(run(src, { dropMeta: true, dropRoleMarks: true })).toBe(src)
+  })
+
+  it('双语合并后的译文也一并清理', () => {
+    const src = '[00:01.00]v1:first\n\n[00:01.00]v2:第一'
+    expect(run(src, { dropRoleMarks: true, mergeBilingual: 'first' })).toBe('[00:01.00]first\n[00:01.00]第一')
+  })
+})

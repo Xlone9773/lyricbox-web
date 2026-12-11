@@ -50,12 +50,20 @@ export function parseTimeToken(token) {
 
 const RE_LRC_TIME = /^(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?$/
 
-/** 解析 LRC 方括号内的时间：[00:12.34] 里的 00:12.34 → 毫秒 */
-function parseLrcTime(inner) {
+/** 解析 LRC 方括号内的时间：[00:12.34] 里的 00:12.34 → { ms, digits } */
+function parseLrcTimeFull(inner) {
   const m = RE_LRC_TIME.exec(inner)
   if (!m) return null
   const frac = m[3] ? parseInt((m[3] + '000').slice(0, 3), 10) : 0
-  return (parseInt(m[1], 10) * 60 + parseInt(m[2], 10)) * 1000 + frac
+  return {
+    ms: (parseInt(m[1], 10) * 60 + parseInt(m[2], 10)) * 1000 + frac,
+    digits: m[3] ? m[3].length : 0
+  }
+}
+
+function parseLrcTime(inner) {
+  const parsed = parseLrcTimeFull(inner)
+  return parsed ? parsed.ms : null
 }
 
 function pad(n, len = 2) {
@@ -93,15 +101,17 @@ const RE_WORD_TAG = /<(\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?)>/g
 function parseLrcLine(raw) {
   const meta = []
   const times = []
+  let digits = 0
   let text = ''
   let last = 0
   RE_BRACKET.lastIndex = 0
   let m
   while ((m = RE_BRACKET.exec(raw)) !== null) {
     const inner = m[1].trim()
-    const t = parseLrcTime(inner)
-    if (t !== null) {
-      times.push(t)
+    const parsed = parseLrcTimeFull(inner)
+    if (parsed) {
+      times.push(parsed.ms)
+      digits = Math.max(digits, parsed.digits)
       text += raw.slice(last, m.index)
       last = m.index + m[0].length
       continue
@@ -114,19 +124,27 @@ function parseLrcLine(raw) {
     }
   }
   text += raw.slice(last)
-  return { meta, times, text: text.trim() }
+  return { meta, times, digits, text: text.trim() }
 }
 
 /** 拆出 ELRC 的 <mm:ss.xx> 逐字标记 */
 function parseWordTags(body) {
-  if (!body.includes('<')) return { text: body, words: null, end: null }
+  if (!body.includes('<')) return { text: body, words: null, end: null, digits: 0 }
   const marks = [...body.matchAll(RE_WORD_TAG)]
-  if (!marks.length) return { text: body, words: null, end: null }
+  if (!marks.length) return { text: body, words: null, end: null, digits: 0 }
   const words = []
   let end = null
   let plain = ''
+  let digits = 0
+  const head = body.slice(0, marks[0].index)
+  if (head) {
+    words.push({ time: null, text: head })
+    plain += head
+  }
   for (let i = 0; i < marks.length; i++) {
-    const start = parseLrcTime(marks[i][1])
+    const info = parseLrcTimeFull(marks[i][1])
+    const start = info ? info.ms : null
+    if (info) digits = Math.max(digits, info.digits)
     const from = marks[i].index + marks[i][0].length
     const to = i + 1 < marks.length ? marks[i + 1].index : body.length
     const chunk = body.slice(from, to)
@@ -138,11 +156,12 @@ function parseWordTags(body) {
     words.push({ time: start, text: chunk })
     plain += chunk
   }
-  return { text: plain, words: words.length ? words : null, end }
+  return { text: plain, words: words.length ? words : null, end, digits }
 }
 
 export function parseLrc(text) {
   const doc = { meta: [], lines: [] }
+  let digits = 0
   const pushBlank = () => {
     const prev = doc.lines[doc.lines.length - 1]
     if (prev && (prev.text || prev.time != null)) {
@@ -155,11 +174,13 @@ export function parseLrc(text) {
       pushBlank()
       continue
     }
-    const { meta, times, text: body } = parseLrcLine(line)
+    const { meta, times, text: body, digits: lineDigits } = parseLrcLine(line)
+    digits = Math.max(digits, lineDigits)
     for (const kv of meta) {
       if (!doc.meta.some((e) => e.key === kv.key && e.value === kv.value)) doc.meta.push(kv)
     }
-    const { text: plain, words, end } = parseWordTags(body)
+    const { text: plain, words, end, digits: wordDigits } = parseWordTags(body)
+    digits = Math.max(digits, wordDigits)
     if (!times.length) {
       if (plain) doc.lines.push({ time: null, end: null, text: plain, words })
       continue
@@ -171,6 +192,7 @@ export function parseLrc(text) {
   while (doc.lines.length && !doc.lines[doc.lines.length - 1].text && doc.lines[doc.lines.length - 1].time == null) {
     doc.lines.pop()
   }
+  if (digits) doc.digits = Math.max(2, digits)
   return doc
 }
 
@@ -526,7 +548,8 @@ export function detectDigits(doc) {
 }
 
 export function serialize(doc, format, opts = {}) {
-  const digits = opts.digits == null || opts.digits === 'auto' ? detectDigits(doc) : opts.digits
+  const digits =
+    typeof opts.digits === 'number' ? opts.digits : Math.max(2, doc.digits ?? 0, detectDigits(doc))
   const options = { ...opts, digits }
   switch (format) {
     case 'elrc':

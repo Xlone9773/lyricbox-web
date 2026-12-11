@@ -8,6 +8,7 @@ export const DEFAULT_OPTIONS = {
   dropCredits: true,
   dropMeta: true,
   dropSectionMarks: true,
+  dropRoleMarks: true,
   mergeBilingual: 'off',
   convert: 'none',
   offsetMs: 0,
@@ -43,6 +44,21 @@ const SECTION_MARK_RE =
   /^\s*(?:[[［(（【]\s*[^\]）)］】]{0,30}\s*[\]）)］】]|(?:verse|chorus|bridge|intro|outro|pre-?chorus|hook|refrain|interlude)\s*\d*|(?:副歌|主歌|前奏|间奏|尾奏|桥段|過門|过门|合唱|独唱|齊唱|齐唱|尾声|尾聲|念白|rap|RAP)\s*\d*)\s*$/
 
 const RE_SPACE = /[\s\u3000\u200b\ufeff]+/g
+
+/** ELRC 演唱角色标记：v1: / v2: / v2000:（前面不能是字母数字，避免误伤 TV2: 这类文本） */
+const RE_ROLE_MARK = /\bv\d{1,6}:/gi
+
+export function stripRoleMarks(text) {
+  return String(text ?? '').replace(RE_ROLE_MARK, '').trim()
+}
+
+function stripRoleMarksInWords(words) {
+  if (!words) return null
+  const stripped = words
+    .map((word) => ({ ...word, text: word.text.replace(RE_ROLE_MARK, '') }))
+    .filter((word) => word.text !== '')
+  return stripped.length ? stripped : null
+}
 
 export function isCreditLine(text) {
   const s = String(text ?? '')
@@ -102,6 +118,14 @@ export function applyTransforms(doc, options = {}, convert = (t) => t, needTimel
       .filter((l) => l.text || l.time != null)
   }
 
+  if (opt.dropRoleMarks) {
+    lines = lines.map((l) => ({
+      ...l,
+      text: stripRoleMarks(l.text),
+      words: stripRoleMarksInWords(l.words)
+    }))
+  }
+
   if (opt.dropCredits || opt.dropSectionMarks || opt.removeInlineSpace) {
     lines = compactBlanks(lines)
   }
@@ -126,7 +150,9 @@ export function applyTransforms(doc, options = {}, convert = (t) => t, needTimel
     })
   }
 
-  return { meta: opt.dropMeta ? [] : doc.meta.map((e) => ({ ...e })), lines }
+  const result = { meta: opt.dropMeta ? [] : doc.meta.map((e) => ({ ...e })), lines }
+  if (doc.digits) result.digits = doc.digits
+  return result
 }
 
 function shiftWords(words, shift) {
