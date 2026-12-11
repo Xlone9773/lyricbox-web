@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { FILE_EXT, FORMATS, FORMAT_LABEL, detectFormat, docStats, parse, serialize } from './core/format.js'
-import { applyTransforms } from './core/transform.js'
+import { applyTransforms, splitBlocks } from './core/transform.js'
 import { CONVERT_MODES, convert, isReady, preload } from './core/opencc.js'
 
 const SAMPLE = `[ti:示例歌曲]
@@ -23,9 +23,16 @@ const TOGGLES = [
   { key: 'dropSectionMarks', label: '去 [Chorus] 等段落标记' }
 ]
 
+const MERGE_MODES = [
+  { id: 'off', label: '不合并' },
+  { id: 'first', label: '合并，第一段作主行' },
+  { id: 'last', label: '合并，最后一段作主行' }
+]
+
 const input = ref('')
 const outFormat = ref('lrc')
 const convertMode = ref('none')
+const mergeMode = ref('off')
 const offsetValue = ref(0)
 const offsetUnit = ref('s')
 const lineDuration = ref(3)
@@ -70,6 +77,7 @@ const resultDoc = computed(() => {
       dropCredits: toggles.value.dropCredits,
       dropMeta: toggles.value.dropMeta,
       dropSectionMarks: toggles.value.dropSectionMarks,
+      mergeBilingual: mergeMode.value,
       convert: convertMode.value,
       offsetMs: offsetMs.value,
       autoTimeline: toggles.value.autoTimeline,
@@ -80,7 +88,9 @@ const resultDoc = computed(() => {
   )
 })
 
-const output = computed(() => (input.value.trim() ? serialize(resultDoc.value, outFormat.value, { digits: 2 }) : ''))
+const output = computed(() =>
+  input.value.trim() ? serialize(resultDoc.value, outFormat.value, { digits: 'auto' }) : ''
+)
 
 const stats = computed(() => docStats(resultDoc.value))
 const statsText = computed(() => {
@@ -90,6 +100,14 @@ const statsText = computed(() => {
   if (stats.value.wordCount) parts.push(`${stats.value.wordCount} 个逐字标记`)
   parts.push(`${stats.value.chars} 字`)
   return parts.join(' · ')
+})
+
+const mergeStatus = computed(() => {
+  if (mergeMode.value === 'off' || !input.value.trim()) return ''
+  const blocks = splitBlocks(sourceDoc.value.lines)
+  if (blocks.length < 2) return '没有空行分隔的多段，未合并'
+  if (blocks.some((block) => block.some((line) => line.time == null))) return '有段落缺少时间轴，未合并'
+  return `已按时间戳合并 ${blocks.length} 段`
 })
 
 const fileBase = computed(() => {
@@ -179,6 +197,14 @@ function downloadOutput() {
             <span>{{ item.label }}</span>
           </label>
         </div>
+      </div>
+
+      <div class="group">
+        <span class="label">双语合并</span>
+        <select v-model="mergeMode" class="select">
+          <option v-for="mode in MERGE_MODES" :key="mode.id" :value="mode.id">{{ mode.label }}</option>
+        </select>
+        <span v-if="mergeStatus" class="hint">{{ mergeStatus }}</span>
       </div>
 
       <div class="group">

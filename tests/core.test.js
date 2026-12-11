@@ -16,7 +16,7 @@ const noConvert = (t) => t
 function run(text, options = {}, needTimeline = true, format = 'lrc') {
   const doc = parse(text, 'auto')
   const result = applyTransforms(doc, options, noConvert, needTimeline)
-  return serialize(result, format, { digits: 2 })
+  return serialize(result, format, { digits: 'auto' })
 }
 
 describe('时间工具', () => {
@@ -186,5 +186,94 @@ describe('无时间轴补时间轴', () => {
   it('纯文本输出不补时间轴', () => {
     const out = run('第一行\n第二行', { autoTimeline: true }, false, 'plain')
     expect(out).toBe('第一行\n第二行')
+  })
+})
+
+describe('双语合并', () => {
+  const bilingual = [
+    "[00:09.731]<00:09.731>The<00:09.927> <00:09.927>club<00:10.284> <00:10.284>isn't<00:10.570> <00:10.570>the<00:10.721> <00:10.721>best<00:10.996> <00:10.996>place<00:11.355> <00:11.355>to<00:11.473> <00:11.473>find<00:11.726> <00:11.726>a<00:11.826> <00:11.826>lover<00:12.105>",
+    "[00:12.105]<00:12.105>So<00:12.310> <00:12.310>the<00:12.428> <00:12.428>bar<00:12.810> <00:12.810>is<00:13.024> <00:13.024>where<00:13.259> <00:13.259>I<00:13.460> <00:13.464>go<00:14.063>",
+    '',
+    '[00:09.731]夜店并非寻觅爱人的最佳去处',
+    '[00:12.105]所以我转身走向了酒吧'
+  ].join('\n')
+
+  const expected = [
+    "[00:09.731]<00:09.731>The<00:09.927> <00:09.927>club<00:10.284> <00:10.284>isn't<00:10.570> <00:10.570>the<00:10.721> <00:10.721>best<00:10.996> <00:10.996>place<00:11.355> <00:11.355>to<00:11.473> <00:11.473>find<00:11.726> <00:11.726>a<00:11.826> <00:11.826>lover<00:12.105>",
+    '[00:09.731]夜店并非寻觅爱人的最佳去处',
+    "[00:12.105]<00:12.105>So<00:12.310> <00:12.310>the<00:12.428> <00:12.428>bar<00:12.810> <00:12.810>is<00:13.024> <00:13.024>where<00:13.259> <00:13.259>I<00:13.460> <00:13.464>go<00:14.063>",
+    '[00:12.105]所以我转身走向了酒吧'
+  ].join('\n')
+
+  it('空行分隔的原文与译文按时间戳交错', () => {
+    expect(run(bilingual, { mergeBilingual: 'first' }, true, 'elrc')).toBe(expected)
+  })
+
+  it('最后一段作主行', () => {
+    const swapped = [
+      '[00:09.731]夜店并非寻觅爱人的最佳去处',
+      '[00:12.105]所以我转身走向了酒吧',
+      '',
+      '[00:09.731]<00:09.731>The<00:09.927> <00:09.927>club<00:12.105>',
+      '[00:12.105]<00:12.105>So<00:12.310> <00:12.310>the<00:12.428> <00:12.428>bar<00:14.063>'
+    ].join('\n')
+    const out = run(swapped, { mergeBilingual: 'last' }, true, 'elrc')
+    expect(out.split('\n').map((line) => line.slice(0, 11))).toEqual([
+      '[00:09.731]',
+      '[00:09.731]',
+      '[00:12.105]',
+      '[00:12.105]'
+    ])
+    expect(out).toContain('<00:09.731>The')
+    expect(out.split('\n')[1]).toBe('[00:09.731]夜店并非寻觅爱人的最佳去处')
+  })
+
+  it('关闭时不改动', () => {
+    const out = run(bilingual, { mergeBilingual: 'off' }, true, 'plain')
+    expect(out).toContain('\n\n')
+    expect(out.split('\n').map((l) => l.slice(0, 3))).toEqual([
+      'The',
+      'So ',
+      '',
+      '夜店并',
+      '所以我'
+    ])
+  })
+
+  it('没有空行分隔时不合并', () => {
+    const src = '[00:01.00]你好\n[00:02.00]世界'
+    expect(run(src, { mergeBilingual: 'first' })).toBe(src)
+  })
+
+  it('有段落缺少时间轴时不合并', () => {
+    const src = '[00:01.00]你好\n\n世界'
+    expect(run(src, { mergeBilingual: 'first' }, true, 'plain')).toBe('你好\n\n世界')
+  })
+
+  it('合并后仍可继续偏移', () => {
+    const out = run(bilingual, { mergeBilingual: 'first', offsetMs: 1000 }, true, 'elrc')
+    expect(out.startsWith('[00:10.731]<00:10.731>The<00:10.927>')).toBe(true)
+    expect(out).toContain('\n[00:10.731]夜店并非寻觅爱人的最佳去处\n')
+  })
+
+  it('三段的译文分别跟在主行之后', () => {
+    const src = [
+      '[00:01.00]first',
+      '[00:02.00]second',
+      '',
+      '[00:01.00]第一',
+      '[00:02.00]第二',
+      '',
+      '[00:01.00]一',
+      '[00:02.00]二'
+    ].join('\n')
+    expect(run(src, { mergeBilingual: 'first' }, true, 'plain').split('\n')).toEqual([
+      'first',
+      '第一',
+      '一',
+      'second',
+      '第二',
+      '二'
+    ])
   })
 })

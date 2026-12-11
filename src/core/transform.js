@@ -8,6 +8,7 @@ export const DEFAULT_OPTIONS = {
   dropCredits: true,
   dropMeta: true,
   dropSectionMarks: true,
+  mergeBilingual: 'off',
   convert: 'none',
   offsetMs: 0,
   autoTimeline: false,
@@ -86,6 +87,11 @@ export function applyTransforms(doc, options = {}, convert = (t) => t, needTimel
 
   let lines = doc.lines.map((line) => ({ ...line, words: line.words ? line.words.map((w) => ({ ...w })) : null }))
 
+  if (opt.mergeBilingual && opt.mergeBilingual !== 'off') {
+    const merged = mergeBilingual(lines, opt.mergeBilingual)
+    if (merged) lines = merged
+  }
+
   if (opt.dropBlankLines) lines = lines.filter((l) => l.text || l.time != null)
   if (opt.dropCredits) lines = lines.filter((l) => !isCreditLine(l.text))
   if (opt.dropSectionMarks) lines = lines.filter((l) => !isSectionMark(l.text))
@@ -125,6 +131,68 @@ export function applyTransforms(doc, options = {}, convert = (t) => t, needTimel
 
 function shiftWords(words, shift) {
   return words ? words.map((w) => ({ ...w, time: shift(w.time) })) : null
+}
+
+/** 按空行把歌词切分成多个段落块（忽略首尾空行） */
+export function splitBlocks(lines) {
+  const blocks = []
+  let current = []
+  for (const line of lines) {
+    if (!line.text && line.time == null) {
+      if (current.length) {
+        blocks.push(current)
+        current = []
+      }
+      continue
+    }
+    current.push(line)
+  }
+  if (current.length) blocks.push(current)
+  return blocks
+}
+
+/**
+ * 双语合并：把空行分隔的多个段落按时间戳交错成主行 + 译文的形式。
+ * primary 为 'first' 时第一段作主行，'last' 时最后一段作主行。
+ * 段落数不足、或存在没有时间轴的行时返回 null（表示不做合并）。
+ */
+export function mergeBilingual(lines, primary = 'first') {
+  const blocks = splitBlocks(lines)
+  if (blocks.length < 2) return null
+  if (blocks.some((block) => block.some((line) => line.time == null))) return null
+
+  let base
+  let others
+  if (primary === 'last') {
+    base = blocks[blocks.length - 1]
+    others = blocks.slice(0, -1).flat()
+  } else {
+    base = blocks[0]
+    others = blocks.slice(1).flat()
+  }
+
+  others = others
+    .map((line, index) => ({ line, index }))
+    .sort((a, b) => a.line.time - b.line.time || a.index - b.index)
+    .map((item) => item.line)
+
+  const out = []
+  let i = 0
+  let j = 0
+  while (i < base.length || j < others.length) {
+    if (i >= base.length) {
+      out.push(others[j++])
+      continue
+    }
+    if (j >= others.length) {
+      out.push(base[i++])
+      continue
+    }
+    // 时间戳相同时主行在前，保证原文紧跟下一行的译文
+    if (base[i].time <= others[j].time) out.push(base[i++])
+    else out.push(others[j++])
+  }
+  return out
 }
 
 /** 压缩连续空行并去掉首尾空行 */

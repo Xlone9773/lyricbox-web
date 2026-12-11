@@ -143,9 +143,18 @@ function parseWordTags(body) {
 
 export function parseLrc(text) {
   const doc = { meta: [], lines: [] }
+  const pushBlank = () => {
+    const prev = doc.lines[doc.lines.length - 1]
+    if (prev && (prev.text || prev.time != null)) {
+      doc.lines.push({ time: null, end: null, text: '', words: null })
+    }
+  }
   for (const raw of splitLines(text)) {
     const line = raw.trim()
-    if (!line) continue
+    if (!line) {
+      pushBlank()
+      continue
+    }
     const { meta, times, text: body } = parseLrcLine(line)
     for (const kv of meta) {
       if (!doc.meta.some((e) => e.key === kv.key && e.value === kv.value)) doc.meta.push(kv)
@@ -158,6 +167,9 @@ export function parseLrc(text) {
     for (const t of times) {
       doc.lines.push({ time: t, end: end ?? null, text: plain, words: words ? words.map((w) => ({ ...w })) : null })
     }
+  }
+  while (doc.lines.length && !doc.lines[doc.lines.length - 1].text && doc.lines[doc.lines.length - 1].time == null) {
+    doc.lines.pop()
   }
   return doc
 }
@@ -459,10 +471,11 @@ export function toTtml(doc, { lang = 'zh-Hans', title = '' } = {}) {
     if (isBlank(line)) continue
     const key = `L${++index}`
     const begin = formatTtmlTime(line.time ?? 0)
-    const endMs =
-      line.end ??
-      (line.time != null ? line.time + estimateDuration(line) : 0)
-    const end = formatTtmlTime(Math.max(endMs, parseTimeToken(begin) ?? 0) + 1)
+    const endMs = Math.max(
+      line.end ?? (line.time != null ? line.time + estimateDuration(line) : 0),
+      (line.time ?? 0) + 10
+    )
+    const end = formatTtmlTime(endMs)
     const attrs = `begin="${begin}" end="${end}" ttm:agent="v1" itunes:key="${key}"`
     if (line.words && line.words.length) {
       const spans = line.words
@@ -498,18 +511,34 @@ function estimateDuration(line) {
   return 3000
 }
 
+/** 若存在非 10ms 整数倍的时间戳，返回 3（毫秒精度），否则返回 2 */
+export function detectDigits(doc) {
+  for (const line of doc.lines) {
+    if (line.time != null && line.time % 10 !== 0) return 3
+    if (line.end != null && line.end % 10 !== 0) return 3
+    if (line.words) {
+      for (const word of line.words) {
+        if (word.time != null && word.time % 10 !== 0) return 3
+      }
+    }
+  }
+  return 2
+}
+
 export function serialize(doc, format, opts = {}) {
+  const digits = opts.digits == null || opts.digits === 'auto' ? detectDigits(doc) : opts.digits
+  const options = { ...opts, digits }
   switch (format) {
     case 'elrc':
-      return toElrc(doc, opts)
+      return toElrc(doc, options)
     case 'ttml':
-      return toTtml(doc, opts)
+      return toTtml(doc, options)
     case 'plain':
       return toPlain(doc)
     case 'json':
       return toJson(doc)
     default:
-      return toLrc(doc, opts)
+      return toLrc(doc, options)
   }
 }
 
