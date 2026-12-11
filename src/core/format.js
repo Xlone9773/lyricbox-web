@@ -70,17 +70,19 @@ function pad(n, len = 2) {
   return String(n).padStart(len, '0')
 }
 
-/** 毫秒 → [mm:ss.xx]（digits 为小数位，2 或 3） */
+/** 毫秒 → [mm:ss.xx]；digits 为小数位数（0-3，默认 2），先按目标精度取整再拆分，避免浮点误差 */
 export function formatLrcTime(ms, digits = 2) {
-  const total = Math.max(0, Math.round(ms))
-  let min = Math.floor(total / 60000)
-  let sec = (total % 60000) / 1000
-  let secStr = sec.toFixed(digits)
-  if (parseFloat(secStr) >= 60) {
-    min += 1
-    secStr = (0).toFixed(digits)
-  }
-  return `[${pad(min)}:${secStr.padStart(digits + 3, '0')}]`
+  const d = Math.min(3, Math.max(0, Math.trunc(digits)))
+  const unit = 10 ** (3 - d)
+  const perMinute = 60000 / unit
+  const perSecond = 1000 / unit
+  const ticks = Math.round(Math.max(0, ms) / unit)
+  const min = Math.floor(ticks / perMinute)
+  const rest = ticks - min * perMinute
+  const sec = Math.floor(rest / perSecond)
+  const frac = rest - sec * perSecond
+  const fracStr = d > 0 ? `.${String(frac).padStart(d, '0')}` : ''
+  return `[${pad(min)}:${pad(sec)}${fracStr}]`
 }
 
 /** 毫秒 → 00:00:12.340（TTML 标准写法） */
@@ -535,7 +537,7 @@ function estimateDuration(line) {
 
 /** 若存在非 10ms 整数倍的时间戳，返回 3（毫秒精度），否则返回 2 */
 export function detectDigits(doc) {
-  for (const line of doc.lines) {
+  for (const line of doc?.lines ?? []) {
     if (line.time != null && line.time % 10 !== 0) return 3
     if (line.end != null && line.end % 10 !== 0) return 3
     if (line.words) {
@@ -547,9 +549,14 @@ export function detectDigits(doc) {
   return 2
 }
 
+/** 显式传入数字则用该位数；否则取解析精度与数值精度的较大值，下限 2 位 */
+export function resolveDigits(doc, value) {
+  if (typeof value === 'number') return value
+  return Math.max(2, doc?.digits ?? 0, detectDigits(doc))
+}
+
 export function serialize(doc, format, opts = {}) {
-  const digits =
-    typeof opts.digits === 'number' ? opts.digits : Math.max(2, doc.digits ?? 0, detectDigits(doc))
+  const digits = resolveDigits(doc, opts.digits)
   const options = { ...opts, digits }
   switch (format) {
     case 'elrc':

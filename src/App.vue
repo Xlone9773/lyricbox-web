@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { FILE_EXT, FORMATS, FORMAT_LABEL, detectFormat, docStats, parse, serialize } from './core/format.js'
+import { FILE_EXT, FORMATS, FORMAT_LABEL, detectFormat, docStats, parse, resolveDigits, serialize } from './core/format.js'
 import { applyTransforms, splitBlocks } from './core/transform.js'
 import { CONVERT_MODES, convert, isReady, preload } from './core/opencc.js'
 
@@ -30,10 +30,18 @@ const MERGE_MODES = [
   { id: 'last', label: '合并，最后一段作主行' }
 ]
 
+const DIGITS_MODES = [
+  { id: 'auto', label: '自动识别' },
+  { id: 1, label: '1 位小数（0.1 秒）' },
+  { id: 2, label: '2 位小数（0.01 秒）' },
+  { id: 3, label: '3 位小数（0.001 秒）' }
+]
+
 const input = ref('')
 const outFormat = ref('lrc')
 const convertMode = ref('none')
 const mergeMode = ref('off')
+const digitsMode = ref('auto')
 const offsetValue = ref(0)
 const offsetUnit = ref('s')
 const lineDuration = ref(3)
@@ -92,8 +100,10 @@ const resultDoc = computed(() => {
 })
 
 const output = computed(() =>
-  input.value.trim() ? serialize(resultDoc.value, outFormat.value, { digits: 'auto' }) : ''
+  input.value.trim() ? serialize(resultDoc.value, outFormat.value, { digits: digitsMode.value }) : ''
 )
+
+const autoDigits = computed(() => resolveDigits(resultDoc.value, 'auto'))
 
 const stats = computed(() => docStats(resultDoc.value))
 const statsText = computed(() => {
@@ -245,6 +255,16 @@ function downloadOutput() {
             {{ format.label }}
           </button>
         </div>
+      </div>
+
+      <div class="group">
+        <span class="label">时间精度</span>
+        <select v-model="digitsMode" class="select">
+          <option v-for="mode in DIGITS_MODES" :key="mode.id" :value="mode.id">{{ mode.label }}</option>
+        </select>
+        <span v-if="outFormat === 'ttml'" class="hint">TTML 固定 3 位小数</span>
+        <span v-else-if="outFormat === 'json'" class="hint">JSON 用毫秒整数</span>
+        <span v-else-if="digitsMode === 'auto'" class="hint">按输入识别为 {{ autoDigits }} 位</span>
       </div>
 
       <div v-if="needTimeline" class="group">

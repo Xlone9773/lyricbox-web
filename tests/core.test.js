@@ -316,3 +316,35 @@ describe('ELRC 角色标记', () => {
     expect(run(src, { dropRoleMarks: true, mergeBilingual: 'first' })).toBe('[00:01.00]first\n[00:01.00]第一')
   })
 })
+
+describe('输出时间精度', () => {
+  const src = '[00:09.731]hello\n[00:12.105]world'
+
+  it('自动识别跟随输入写法', () => {
+    expect(run(src, { dropMeta: true })).toBe(src)
+    expect(run('[00:09.73]hello\n[01:00.00]world', { dropMeta: true })).toBe('[00:09.73]hello\n[01:00.00]world')
+    expect(run('[00:01]hello', { dropMeta: true })).toBe('[00:01.00]hello')
+  })
+
+  it('手动指定位数', () => {
+    const doc = parse(src)
+    const out = (digits) => serialize(applyTransforms(doc, {}, noConvert, true), 'lrc', { digits })
+    expect(out(3)).toBe('[00:09.731]hello\n[00:12.105]world')
+    expect(out(2)).toBe('[00:09.73]hello\n[00:12.11]world')
+    expect(out(1)).toBe('[00:09.7]hello\n[00:12.1]world')
+  })
+
+  it('手动精度同样作用于逐字时间', () => {
+    const elrc = '[00:09.731]<00:09.731>The<00:09.927> <00:09.927>club<00:10.284>'
+    const doc = parse(elrc)
+    const out = serialize(applyTransforms(doc, {}, noConvert, true), 'elrc', { digits: 2 })
+    expect(out).toBe('[00:09.73]<00:09.73>The<00:09.93> <00:09.93>club<00:10.28>')
+  })
+
+  it('进位不会跨过整秒', () => {
+    const doc = parse('[00:00.999]a\n[00:59.999]b')
+    const out = (digits) => serialize(applyTransforms(doc, {}, noConvert, true), 'lrc', { digits })
+    expect(out(2)).toBe('[00:01.00]a\n[01:00.00]b')
+    expect(out(3)).toBe('[00:00.999]a\n[00:59.999]b')
+  })
+})
